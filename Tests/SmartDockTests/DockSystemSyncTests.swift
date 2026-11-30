@@ -53,14 +53,29 @@ struct DockSystemSyncTests {
         }
     }
 
-    /// Returns once a check scheduled one debounce window ago has run. Main-queue
-    /// timers fire in deadline order, so an item due at two windows is serviced after
-    /// one due at one — including when the thread was busy through both deadlines,
-    /// which a fixed `Task.sleep` cannot say.
-    private func waitPastDebounce() async {
+    /// Whether verification is still pending once the controller's own check has run —
+    /// read **on the queue**, which is the only place the answer means anything.
+    ///
+    /// Main-queue work is submitted at its deadline and drained in order, so a block due
+    /// six windows out is behind a check due at one and ahead of a verification due at
+    /// forty, however long the thread was busy in between. Wall-clock lateness is beside
+    /// the point and is considerable: measured under the full suite on this machine, a
+    /// block due at +0.1s ran at **3.35s**.
+    ///
+    /// Reading the same thing in the test body after `await` is what CI caught, and it
+    /// is the mistake this suite keeps making in new costumes — waiting on the wrong
+    /// end. Resuming an `async` function is a hop onto the main actor, queued behind
+    /// every other suite's main-actor work: in that same measurement the test body came
+    /// back **236ms after** the block, and the verification block sitting behind it in
+    /// the queue had run in between. On `macos-26`, where the suite takes 18s against 4s
+    /// here, that gap is far wider — the test called an ordering "inconclusive" that had
+    /// in fact been exactly right.
+    private func verificationPendingAfterDebounce(_ controller: DockController) async -> Bool {
         await withCheckedContinuation { continuation in
-            DispatchQueue.main.asyncAfter(deadline: .now() + debounce * 2) {
-                continuation.resume()
+            DispatchQueue.main.asyncAfter(deadline: .now() + debounce * 6) {
+                // Sound: a block on the main queue runs on the main thread.
+                let pending = MainActor.assumeIsolated { controller.lastApplyOutcome == nil }
+                continuation.resume(returning: pending)
             }
         }
     }
@@ -186,14 +201,15 @@ struct DockSystemSyncTests {
     /// back. Verification reports a refusal without storing it; this path must not
     /// run before it.
     @Test func aHalfAppliedDockIsNotReportedAsAnExternalEdit() async throws {
-        // Verification 40 windows out against a check at one, both armed together by
-        // the fixture below, so the order is caused rather than raced.
+        // Verification forty windows out against a check at one, both armed together by
+        // the fixture below. The margin is in *deadlines*, not in hope about load: the
+        // read below is due at six windows, so it sits between them whatever the queue
+        // is doing.
         let (store, controller, log) = makeSettlingSubject(settleWindows: 40)
 
         await refuseAutohideWithTheCheckAlreadyArmed(controller, into: store)
 
-        // Due one window after the controller's check, so that check has run.
-        await waitPastDebounce()
+        let verificationPending = await verificationPendingAfterDebounce(controller)
 
         // The precondition, asserted rather than assumed. Waiting on the verification
         // event was here before and proved nothing: verification kept winning the race,
@@ -201,9 +217,11 @@ struct DockSystemSyncTests {
         // and the guard below went unexecuted for two releases under a green suite. If
         // that happens again this test says so instead of passing.
         #expect(
-            controller.lastApplyOutcome == nil,
+            verificationPending,
             "Inconclusive, not passing: verification landed before the debounced check, so the pending-verification guard was never under test"
         )
+        // Safe to read late: nothing removes entries, so a report that arrived at all
+        // still fails this, whenever the body got its turn back.
         #expect(log.configs.isEmpty, "A refusal is reported by verification, never stored")
     }
 
