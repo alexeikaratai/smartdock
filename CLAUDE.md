@@ -73,14 +73,19 @@ restore any setting changed.
 
 In this order: the suite passes; anything broken is fixed, not skipped; new logic in
 `SmartDockCore` gets tests; a new guard is proven by **mutation** — break it, watch the
-intended test fail, restore, re-run. A fixture that leaves a field at its default cannot
-catch that field being dropped. The `SmartDock` target is an executable outside the test
+intended test fail, restore, re-run — and **the run that counts is the whole suite, never
+`--filter`**: `aHalfAppliedDockIsNotReportedAsAnExternalEdit` failed on its own and passed
+with 498 tests around it, so the guard it exists for sat unexercised for two releases while
+every check read as green. `--filter` is for iterating, not for proving. A fixture that
+leaves a field at its default cannot catch that field being dropped. The `SmartDock` target is an executable outside the test
 bundle: say so rather than implying coverage, verify it by running. `SmartDockUI` is in
 the bundle, but a **SwiftUI** view cannot be clicked from a test and this package takes no
 view-inspection dependency — so behaviour lives in an `@Observable` model (`Models/`) and
 is tested there, with the view holding nothing to miss; logic still moves into Core when
 it can. A test that waits for the main
-queue waits for the event (`waitUntil`), never a fixed time.
+queue waits for the event (`waitUntil`), never a fixed time — and **a test that expects
+nothing to arrive has to assert it reached the state it claims to be testing**, since
+waiting for nothing cannot tell a working guard apart from a guard that never ran.
 
 ### 9. Final consistency pass
 
@@ -128,6 +133,12 @@ an exhaustive switch where the compiler can reach — `HotkeyAction(URLCommand)`
 cannot: `.sdef` parity, `anEditToEveryPropertyIsReported` (the KVO key list),
 `everyPropertyIsReadFromItsSystemKey` (`readSystemConfig` — its initialiser defaults every
 argument, so a property it forgets to read compiles and returns *our* value),
+`mergingOnePropertyMovesOnlyThatProperty` and
+`mergingEveryPropertyReproducesTheOtherConfigExactly` (`with(_:from:)` — the compiler
+demands a line per property and cannot check it is the right line, since all twelve have
+the same shape; the first catches a case wired to the wrong property, and **only** the
+second catches two fields of the same type swapped, which is why both are there — proven
+by mutating each),
 `aDefaultConfigWritesNothingIntoTheGlobalDomainEither` (the companion to
 `aDefaultConfigAsksTheDockForNothing`, which watches only AppleScript and so went blind the
 moment one value began to be applied by writing its domain — proven by mutation: a wrong
@@ -164,12 +175,18 @@ same fault.
 above holds along the apply path and said nothing about the other direction, so it was
 honoured by `handleApplyVerified` and broken by `handleExternalChange` — see
 `DockController` below for the fullscreen case that did it and the two guards that close
-it. One corner is **still open and is not a bug in those guards**: once a refusal stands,
-a genuine System Settings edit is reported with the whole live config, and
-`handleExternalDockChange` writes all of it, so the refused value rides along into the
-profile. Closing that means merging only the properties that moved instead of assigning
-`prefs[activeProfile] = config` wholesale. Said plainly rather than implied, because
-nothing fails while it is open.
+it. One corner stayed open behind them for two releases and **was not a bug in either
+guard**: once a refusal stands, a genuine System Settings edit is reported with the whole
+live config, and `handleExternalDockChange` wrote all of it, so the refused value rode
+along into the profile — a person who nudged their icon size while an app was full screen
+lost the auto-hide their profile was still asking for. It is closed now, by the fix this
+file had already named: the controller hands over **which properties moved** beside the
+config, and the service merges only those (`DockConfiguration.with(_:from:)`) instead of
+assigning `prefs[activeProfile] = config`. `currentConfig` still takes the whole thing,
+because that is what the Dock holds. `aRefusedValueDoesNotRideAlongWithASystemSettingsEdit`
+pins it, proven by mutation against the full suite. **It was written down here before it
+was fixed, and that is the only reason it was ever fixed** — nothing failed while it was
+open, no test could see it, and both halves were behaving exactly as written.
 
 ## Build & Run
 
@@ -234,9 +251,8 @@ looks at what was published rather than at the repository talking to itself.
 **`ci.yml`** (push to `main`/`dev`, PRs to `main`): concurrency per branch, SPM cache,
 then `version-check` → `lint` → `coverage` → `swift build -c release` → `make app` +
 `codesign --verify --strict` — run over a **matrix of two toolchains**: `macos-26` with
-Xcode 26.6, which gates the merge, and `xcode-27` with Xcode 27.1, which cannot
-(`continue-on-error: ${{ matrix.preview }}`) and is there to compile the Swift 6.4 output
-layout the release toolchain never produces. One `toolchain` field per entry drives both the
+Xcode 26.6 and `xcode-27` with Xcode 27.2 — **both of them gating the merge**, the second
+there to compile the Swift 6.4 output layout the release toolchain never produces. One `toolchain` field per entry drives both the
 `xcode-select` path and the cache key, so those cannot drift — what that one field assumes
 about the folder it names is under **CI follows the dev machine on one side only**.
 **The cache key had to be split**: `runner.os` is `macOS` on both runners, so the single key
@@ -348,31 +364,42 @@ unknown keys, checked against its source), so one config serves both.
 which stops at Xcode 26.6, so the toolchain that *ships* the app is not the one a developer
 on Xcode 27 compiles with. What changed is that the other side is no longer unwitnessed:
 there is no `macos-27` label, but an **`xcode-27`** image exists — macOS 27.0.1 carrying
-Xcode 27.0, 27.1 and 27.2 RC with 27.1 as its default, measured against the runner-images
-repository rather than recalled — and `ci.yml`'s matrix pins an entry to **27.1**, so every
-push compiles the Swift 6.4 layout somewhere other than a developer's laptop. What an entry
-pins is the **toolchain**, never the OS: this machine has since moved to macOS 27.2 while the
-image stays on 27.0.1, and nothing in the matrix has to follow it. The toolchain is the other
-matter — this machine moved to Xcode **27.2** (27B52, Swift 6.4.2) days after that pin was
-written, so 27.1 is no longer the version a developer here compiles with.
+Xcode 27.0, 27.1 and 27.2, measured against the runner-images repository rather than
+recalled — and `ci.yml`'s matrix pins an entry to **27.2**, so every push compiles the
+Swift 6.4 layout somewhere other than a developer's laptop. What an entry pins is the
+**toolchain**, never the OS: this machine runs macOS 27.2 while the image stays on 27.0.1,
+and nothing in the matrix has to follow it. The toolchain is the other matter, and there the
+pin is now exact — the image's 27.2 is build **27B52**, which is what `xcodebuild -version`
+reports on this machine, so that entry compiles with the developer's own toolchain instead of
+one version behind it.
 
-**A 27.2 entry is possible, and an earlier version of this paragraph said it was not.** It
-claimed `xcode-select` would fail, because the image keeps that Xcode at
+**The 27.2 pin took three readings of the same page, and the first two were wrong.** The
+first claimed `xcode-select` would fail, because the image kept that Xcode at
 `Xcode_27.2_Release_Candidate.app` while `ci.yml` builds the path as
-`/Applications/Xcode_${{ matrix.toolchain }}.app` out of the one `toolchain` field. That was
-wrong, and wrong in the way this file keeps warning about: the readme lists **symlinks** beside
-each path — `Xcode_27.2.app` among them — so the version-shaped path resolves, and the first
-reading had simply not asked about them. What a 27.2 entry selects is the **release candidate,
-27B48**, while 27.2 shipped final as **27B52** on 29 October 2026 and the image (version
-20261026) was cut three days earlier. The pin stays at 27.1 until the image rebuilds, and
-staying costs little: 27.1 carries Swift 6.4 and 27.2 carries 6.4.2, so the output layout this
-entry exists to witness is the same on both. The 27.1
-entry is `continue-on-error` because the image is marked **preview**, which its own
-announcement defines as software that may be unstable with capacity still being balanced:
-reason to watch a toolchain, not to gate a merge on it. Nothing in the release path moves
-there until the preview label is gone. **A green local suite is still not proof, and now a
-green workflow is not either** — a `continue-on-error` entry can sit red for a week while
-every check reads as passing, so the matrix is worth looking at and not just the tick.
+`/Applications/Xcode_${{ matrix.toolchain }}.app` out of the one `toolchain` field — wrong in
+the way this file keeps warning about, since the readme lists **symlinks** beside each path
+and that reading had simply not asked about them. The second then held the entry at 27.1
+because what a 27.2 path selected was the **release candidate, 27B48**, while 27.2 shipped
+final as 27B52 on 29 October 2026 and the image (version 20261026) was cut three days
+earlier. That was true when written and is not true now: the image was rebuilt as
+**20261123**, where 27.2 is 27B52 at a real `/Applications/Xcode_27.2.app` and no
+release-candidate path appears on the page at all. Both wrong readings were about one column
+of one table, and both were settled by fetching the page rather than by recalling it.
+
+**Both entries gate the merge, and the condition for that was met three weeks before anyone
+noticed.** The 27 entry was `continue-on-error` because the image was marked **preview** —
+software its own announcement defines as possibly unstable with capacity still being
+balanced, reason to watch a toolchain and not to gate on it — and this file said nothing in
+the release path moves there until the label is gone. It went **generally available on
+15 October 2026** (`actions/runner-images#15397`, "the image is no longer marked as
+preview"), which is to say the label was already gone when the paragraph promising to wait
+for it was written on 31 October. The stale half is still there to be tripped over: the
+**`macos-26`** readme goes on linking the old preview announcement while the `xcode-27`
+readme links the GA one, so the answer depends on which page is open. **A green local suite
+is still not proof, and a green workflow was not either** — a `continue-on-error` entry can
+sit red for a week while every check reads as passing, which is why that field is gone rather
+than merely redundant. Both entries were confirmed green on the run before it was dropped, so
+switching the gate on took on no debt.
 
 The gap is not theoretical. `make coverage` passed on Xcode 27 and failed to
 compile on 26.6 over `let button = try #require(button("Export", in: view))`: inside a
@@ -426,10 +453,10 @@ and applies the entitlements through `codesign`. README images are in `assets/`.
 
 | File | Responsibility |
 |---|---|
-| `DockConfiguration.swift` | `DockConfiguration` value type: position, autohide, icon size (0.0–1.0 scale, `pixelsToScale`/`scaleToPixels`, 0.01 tolerance), magnification, `MinimizeEffect` genie/scale, `animatesLaunch`, `showsRecents`, `showsIndicators`, `minimizesToApplication`, `menuBarAutoHide`, `doubleClickBehavior` (absent-key defaults measured: indicators on, minimize-into-app off, menu bar In Full Screen Only, title bar double-click **Do Nothing** — the machine it was found on *stored* `Fill`, which is a different question, and taking the stored value for the default would have told every untouched Mac it had a setting it does not have). `MenuBarAutoHide` is the odd one out twice over: four positions rather than a flag, and **two** stores outside `com.apple.dock` — `AutoHideMenuBarOption` in `com.apple.controlcenter` is what the System Settings popup shows, `_HIHideMenuBar` in the global domain is what actually hides the menu bar, and macOS never reconciles them. Measured both ways: writing the option moved the popup and hid nothing; hiding through System Events left the popup reading its old position. `DoubleClickBehavior` is odd in the other direction: its store is a **second key in the global domain** (`AppleActionOnDoubleClick`), and the scripting dictionary is *behind the system* — `double click behavior` names only `minimize`/`zoom`/`off` while the key holds four values, `Fill` among them, measured from the strings the Desktop & Dock pane carries. So the three with a word go through System Events and `Fill` is written straight into the domain. That is sound here and not for `mineffect`: this key is read by AppKit in each application, so nothing has to be restarted, which is the whole reason one unscriptable value is supported and the hidden `suck` effect is not. `systemValue` is spelled out rather than derived from the case name, because the popup's "Zoom" is stored as `Maximize` and "Do Nothing" as `None`. `with(...)` copies with fields replaced — the guard against field-by-field rebuilds. `differences(from:)` is the apply diff, pure and tested. `UserPreferences` persists per-mode profiles plus flags and hotkeys, `prefs[profile]` by `DockProfile` — never `if external { externalConfig } else …` at a call site; `migrateIfNeeded` converts the pre-scale pixel keys and is called once from `applicationDidFinishLaunching`, not by `load`; `initializeDefaultsIfNeeded` makes both profiles the Dock as it is on a fresh install, so the first apply is a no-op; `backfillMissingSettings` fills keys an old profile predates from the live Dock. Every one of those four reaches a stored key through `storageKey(_:_:)` and a value through the exhaustive `store`/`restore` pair, so a property cannot be written without being read back or seeded; an absent key means *default* because `restore` returns the config untouched, never because a fallback was spelled out per field. `DockPosition`, `HotkeyBinding`. |
+| `DockConfiguration.swift` | `DockConfiguration` value type: position, autohide, icon size (0.0–1.0 scale, `pixelsToScale`/`scaleToPixels`, 0.01 tolerance), magnification, `MinimizeEffect` genie/scale, `animatesLaunch`, `showsRecents`, `showsIndicators`, `minimizesToApplication`, `menuBarAutoHide`, `doubleClickBehavior` (absent-key defaults measured: indicators on, minimize-into-app off, menu bar In Full Screen Only, title bar double-click **Do Nothing** — the machine it was found on *stored* `Fill`, which is a different question, and taking the stored value for the default would have told every untouched Mac it had a setting it does not have). `MenuBarAutoHide` is the odd one out twice over: four positions rather than a flag, and **two** stores outside `com.apple.dock` — `AutoHideMenuBarOption` in `com.apple.controlcenter` is what the System Settings popup shows, `_HIHideMenuBar` in the global domain is what actually hides the menu bar, and macOS never reconciles them. Measured both ways: writing the option moved the popup and hid nothing; hiding through System Events left the popup reading its old position. `DoubleClickBehavior` is odd in the other direction: its store is a **second key in the global domain** (`AppleActionOnDoubleClick`), and the scripting dictionary is *behind the system* — `double click behavior` names only `minimize`/`zoom`/`off` while the key holds four values, `Fill` among them, measured from the strings the Desktop & Dock pane carries. So the three with a word go through System Events and `Fill` is written straight into the domain. That is sound here and not for `mineffect`: this key is read by AppKit in each application, so nothing has to be restarted, which is the whole reason one unscriptable value is supported and the hidden `suck` effect is not. `systemValue` is spelled out rather than derived from the case name, because the popup's "Zoom" is stored as `Maximize` and "Do Nothing" as `None`. `with(...)` copies with fields replaced — the guard against field-by-field rebuilds — and `with(_:from:)` takes a **list of properties** from another config, which is how a System Settings edit reaches a stored profile without the rest of the live Dock riding along; it is exhaustive over `DockProperty`, and it replaced a second copy of the same twelve-case switch that the test mock kept for deciding what a refusal takes back. `differences(from:)` is the apply diff, pure and tested, and the one list both of those are driven from. `UserPreferences` persists per-mode profiles plus flags and hotkeys, `prefs[profile]` by `DockProfile` — never `if external { externalConfig } else …` at a call site; `migrateIfNeeded` converts the pre-scale pixel keys and is called once from `applicationDidFinishLaunching`, not by `load`; `initializeDefaultsIfNeeded` makes both profiles the Dock as it is on a fresh install, so the first apply is a no-op; `backfillMissingSettings` fills keys an old profile predates from the live Dock. Every one of those four reaches a stored key through `storageKey(_:_:)` and a value through the exhaustive `store`/`restore` pair, so a property cannot be written without being read back or seeded; an absent key means *default* because `restore` returns the config untouched, never because a fallback was spelled out per field. `DockPosition`, `HotkeyBinding`. |
 | `DisplayMonitor.swift` | `CGDisplayRegisterReconfigurationCallback`, event-driven. Reacts only to add/remove/enable/disable — mode, move, mirror and shape changes fire during Mission Control and fullscreen — via the tested free function `shouldReactToDisplayChange(_:)`, using the named `CGDisplayChangeSummaryFlags` constants, never raw hex; `.beginConfigurationFlag` is skipped since completion follows. 1s settle debounce; fires only when the external count actually changes. `externalDisplayCount()` filters `CGDisplayIsBuiltin`, `CGDisplayIsActive`, `!CGDisplayIsAsleep` — clamshell, standby, phantom hubs. Wake: `didWakeNotification`/`screensDidWakeNotification` re-check after 2s on a separate work item (`pendingWakeCheck`) so a CG callback cannot cancel it; like every other check it fires only when the external count changed — a wake with the same displays never touches the Dock (`wakeWithTheSameDisplaysChangesNothing`). **`activeSpaceDidChangeNotification` is not observed** — AppleScript Dock changes trigger it and loop. |
-| `DockController.swift` | Applies via `NSAppleScript` → System Events, **one `tell` block per property** so one refusal cannot take the others down; never `killall Dock`. Diff-based: reads a fresh `UserDefaults(suiteName: "com.apple.dock")` and pushes only what differs, so frequent re-applies cost nothing. Reads back after 1s and records `DockApplyOutcome`. KVO on the same domain (`DockPrefsObserver`) reports System Settings edits via `onExternalConfigChanged`, debounced 0.5s; own changes are filtered by comparing to `lastAppliedConfig` with `approximatelyEquals` — which **asks `differences(from:)`** rather than comparing fields itself, after a second hand-written list of the same properties drifted: `doubleClickBehavior` reached the diff and not the list, so a real System Settings edit read as our own echo and was silently dropped. **The filter stands down while a verification is pending**, and verification reconciles `lastAppliedConfig` to what it read rather than leaving it at the request: the echo test compares against what was *asked* for, so inside that second the Dock is half way there and a property it has not taken reads as somebody else's edit — measured 10 Nov 2026, a disconnect while an app was full screen wrote the refused `autohide=false` into the built-in profile 0.5s after the apply, and the three refreshes that followed each logged "unchanged — skipped" because profile and Dock now agreed. One guard covers production's ordering, the reconciliation covers the other, and together the ordering stops being load-bearing — `aHalfAppliedDockIsNotReportedAsAnExternalEdit` and `aRefusalIsNotReportedWhenVerificationLandsFirst` pin one each, proven by mutation. **Reproducing it live needs a second property in the same apply that macOS accepts** — with only the refused one, nothing in `com.apple.dock` changes, the observer never fires and the bug is invisible: a disconnect against profiles differing in `autohide` alone was silent on 3.0.2 as well, which is to say it proved nothing. Measured again on 14 Nov 2026 with `position` added to the same apply, one build at a time: 3.0.2 logged the import 0.53s after applying and flipped the stored `autohide` to `0`, the fixed build logged nothing there and left it at `1`, and both still reported the refusal a second later. An imported change logs **which** properties moved: it is the one path that rewrites a stored profile wholesale and was the only one that did not record what it wrote. **Three domains** (and the global one carries two keys, `_HIHideMenuBar` and `AppleActionOnDoubleClick`): the menu bar's two halves live outside `com.apple.dock`, so there is a `DockPrefsObserver` over each — without them a position chosen in System Settings would be ignored and then pushed back by the next apply. `applyMenuBarAutoHide` writes both halves, `applyDoubleClickBehavior` picks its path from `scriptValue` being `nil` — and says out loud that a direct write reports no refusal, since `DockApplyOutcome` can only speak for what passed through System Events — and `apply` reapplies the position whenever they have fallen out of step, since a menu bar left hidden by one half produces no difference against a profile that agrees with the other. Both are reached through **one** `openDomain(_:)` seam keyed by domain name, not a closure each: two closures let a fixture supply the Dock's and forget the global one, then read the developer's real `NSGlobalDomain`. Injectable `openDomain`, `runScript`, delays. |
-| `SmartDockService.swift` | Orchestrator: display state → profile → apply. Guards every path on `isEnabled`. `activeProfileConfig` is what the profile in force *asks for*; `currentConfig` is what the Dock holds after verification — controls read the first, displays the second. **`activeProfile` is the profile in force** — the displays select it, `applyProfile(_:)` overrides it until the next display change, wake or refresh. Everything that edits "the current profile" in place goes through `updateActiveProfile(_:)` (auto-hide toggle, position menu, System Settings edits via `handleExternalDockChange`, gated by `syncFromSystemEnabled`) — writing by `hasExternalDisplay` put built-in values into the external profile. `activeProfileDescription` is the one wording for every UI, including the override state. Reconciles `currentConfig` to the verified outcome on refusal, leaving the stored profile alone. Posts `smartDockStateDidChange` with `activeProfileKey` only on real change. |
+| `DockController.swift` | Applies via `NSAppleScript` → System Events, **one `tell` block per property** so one refusal cannot take the others down; never `killall Dock`. Diff-based: reads a fresh `UserDefaults(suiteName: "com.apple.dock")` and pushes only what differs, so frequent re-applies cost nothing. Reads back after 1s and records `DockApplyOutcome`. KVO on the same domain (`DockPrefsObserver`) reports System Settings edits via `onExternalConfigChanged`, which hands over the live config **and which properties moved**, debounced 0.5s; the list is not decoration for the log line — the receiver writes a stored profile with it, and without it that receiver could not tell a value the person changed from one macOS had refused and the Dock was still carrying; own changes are filtered by comparing to `lastAppliedConfig` with `approximatelyEquals` — which **asks `differences(from:)`** rather than comparing fields itself, after a second hand-written list of the same properties drifted: `doubleClickBehavior` reached the diff and not the list, so a real System Settings edit read as our own echo and was silently dropped. **The filter stands down while a verification is pending**, and verification reconciles `lastAppliedConfig` to what it read rather than leaving it at the request: the echo test compares against what was *asked* for, so inside that second the Dock is half way there and a property it has not taken reads as somebody else's edit — measured 10 Nov 2026, a disconnect while an app was full screen wrote the refused `autohide=false` into the built-in profile 0.5s after the apply, and the three refreshes that followed each logged "unchanged — skipped" because profile and Dock now agreed. One guard covers production's ordering, the reconciliation covers the other, and together the ordering stops being load-bearing — `aHalfAppliedDockIsNotReportedAsAnExternalEdit` and `aRefusalIsNotReportedWhenVerificationLandsFirst` pin one each. **The first of those did not, and said it did** — measured 29 Nov 2026: mutate the pending-verification guard away and the full 498-test suite stayed **green**, while that same test failed on its own and with its suite, and `llvm-cov show` put **zero** hits on the guard's early return across the whole run against two when the suite ran alone. The cause is that KVO reaches the controller through a `DispatchQueue.main.async` hop of unbounded length, so with the apply first — the order a Dock really does this in — the hop sits *between* the two deadlines and verification does not merely usually win, it wins every time, the hop alone eating most of a 3.8s test at a 2s verification delay. Waiting on the verification event, which the test did and documented as the fix for an earlier vacuous pass, cannot help: it waits for the wrong end. What does is arming both timers from one place (`refuseAutohideWithTheCheckAlreadyArmed`, which issues the write *before* the apply for exactly that reason) and asserting verification is still pending instead of assuming it, so the inconclusive case fails rather than passes. Either guard mutated now fails the full suite, three runs out of three, and the early return reads two hits. **Reproducing it live needs a second property in the same apply that macOS accepts** — with only the refused one, nothing in `com.apple.dock` changes, the observer never fires and the bug is invisible: a disconnect against profiles differing in `autohide` alone was silent on 3.0.2 as well, which is to say it proved nothing. Measured again on 14 Nov 2026 with `position` added to the same apply, one build at a time: 3.0.2 logged the import 0.53s after applying and flipped the stored `autohide` to `0`, the fixed build logged nothing there and left it at `1`, and both still reported the refusal a second later. An imported change logs **which** properties moved: it is the one path that rewrites a stored profile wholesale and was the only one that did not record what it wrote. **Three domains** (and the global one carries two keys, `_HIHideMenuBar` and `AppleActionOnDoubleClick`): the menu bar's two halves live outside `com.apple.dock`, so there is a `DockPrefsObserver` over each — without them a position chosen in System Settings would be ignored and then pushed back by the next apply. `applyMenuBarAutoHide` writes both halves, `applyDoubleClickBehavior` picks its path from `scriptValue` being `nil` — and says out loud that a direct write reports no refusal, since `DockApplyOutcome` can only speak for what passed through System Events — and `apply` reapplies the position whenever they have fallen out of step, since a menu bar left hidden by one half produces no difference against a profile that agrees with the other. Both are reached through **one** `openDomain(_:)` seam keyed by domain name, not a closure each: two closures let a fixture supply the Dock's and forget the global one, then read the developer's real `NSGlobalDomain`. Injectable `openDomain`, `runScript`, delays. |
+| `SmartDockService.swift` | Orchestrator: display state → profile → apply. Guards every path on `isEnabled`. `activeProfileConfig` is what the profile in force *asks for*; `currentConfig` is what the Dock holds after verification — controls read the first, displays the second. **`activeProfile` is the profile in force** — the displays select it, `applyProfile(_:)` overrides it until the next display change, wake or refresh. Two paths edit "the current profile" in place, and both reach it by `activeProfile` — writing by `hasExternalDisplay` put built-in values into the external profile. `updateActiveProfile(_:)` is the one for a **request** (auto-hide toggle, position menu): it stores the config and **applies** it. `handleExternalDockChange` is the one for a **report** (System Settings edits, gated by `syncFromSystemEnabled`): it merges only the properties that moved and applies nothing, since the Dock already holds them — routing it through `updateActiveProfile` would push the Dock's own state back at it. An earlier version of this row said it did go through there, which was never true of the code. `activeProfileDescription` is the one wording for every UI, including the override state. Reconciles `currentConfig` to the verified outcome on refusal, leaving the stored profile alone. Posts `smartDockStateDidChange` with `activeProfileKey` only on real change. |
 | `URLCommand.swift` | Parses `smartdock://`. Rejects foreign schemes, unknown verbs and `switch` with no target rather than guessing. |
 | `AppleScriptCommand.swift` | `DockProfile` — the two profiles, with `displayName` and `init(hasExternalDisplay:)`; also the `.sdef` enumeration, mapping four-character codes to `URLCommand`. `AppleScriptCommandTests` pins the codes to literals **and** greps the shipped `.sdef`. |
 | `DockApplyOutcome.swift` | What an apply actually achieved. Only **requested** properties can be reported rejected. `refusalNotice` is the user-facing line; `summary` the log line. |
@@ -516,7 +543,12 @@ measures the realised frame, not `fittingSize`: the first version of that test c
 Swift Testing, suites in parallel. `Mocks.swift` has `MockDisplayMonitor`
 (`simulateDisplayChange`), `MockDockController`, `MockServiceDelegate`; `TestSupport.swift`
 has `ScratchPreferences` (in-memory defaults — a real suite domain belongs to `cfprefsd` and
-leaks), `expectClose(_:_:within:)` and `waitUntil(_:timeout:)`. `MockDockController` keeps
+leaks), `expectClose(_:_:within:)` and `waitUntil(_:timeout:)`. `DockSystemSyncTests` adds
+two waits of its own, and both exist because `waitUntil` is the wrong instrument for the
+KVO path: `waitForNotificationHop` returns once a block enqueued behind the observer's
+`DispatchQueue.main.async` has run, which is the only way to know the controller has heard
+a write at all, and `waitPastDebounce` is due a window after a check the controller already
+armed, so main-queue timers fire in deadline order rather than in a hope about load. `MockDockController` keeps
 its `mockSystemConfig` in step with what it accepted and calls `onApplyVerified`, the way
 the real controller does a second after an apply; until it did, no service test could see
 what happens after the Dock refuses something, and a real toggle bug shipped under a green

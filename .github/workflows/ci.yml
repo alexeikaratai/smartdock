@@ -27,14 +27,16 @@ jobs:
     name: 🧪 ${{ matrix.name }}
     runs-on: ${{ matrix.runner }}
 
-    # The preview entry cannot fail the workflow. It is here to compile a layout CI
-    # could not reach before, not to gate a merge on an image whose own announcement
-    # warns that software may be unstable and that capacity is still being balanced.
-    continue-on-error: ${{ matrix.preview }}
+    # Both entries gate the merge. The Xcode 27 entry was `continue-on-error` for as
+    # long as its image was a public preview; that image went generally available on
+    # 15 October 2026 (actions/runner-images#15397) and its readme no longer carries
+    # the label, so the one reason to let it fail quietly is gone. Keeping it would be
+    # worse than nothing — see CLAUDE.md: a `continue-on-error` entry can sit red for
+    # a week while every check still reads as passing.
 
     strategy:
-      # Without this, the release toolchain failing would cancel the preview entry —
-      # and the moment the two toolchains disagree is exactly when one of them fails.
+      # Without this, one toolchain failing would cancel the other — and the moment
+      # the two disagree is exactly when one of them fails.
       fail-fast: false
       matrix:
         include:
@@ -43,16 +45,16 @@ jobs:
           - name: Test & Build — Xcode 26.6
             runner: macos-26
             toolchain: "26.6"
-            preview: false
 
           # Swift 6.4 on macOS 27: the SPM output layout the release toolchain does
-          # not produce, and which no CI run compiled until this entry existed. Read
-          # CLAUDE.md before moving the release onto it — `xcode-27` is a preview
-          # image.
-          - name: Test & Build — Xcode 27.1 (preview)
+          # not produce, and which no CI run compiled until this entry existed. The
+          # release still ships from 26.6 — `macos-26` stops there and there is no
+          # `macos-27` label — so this entry is the only place that layout is compiled
+          # at all. 27.2 is build 27B52, the same build a developer here runs, and the
+          # image carries it at a real `/Applications/Xcode_27.2.app`.
+          - name: Test & Build — Xcode 27.2
             runner: xcode-27
-            toolchain: "27.1"
-            preview: true
+            toolchain: "27.2"
 
     steps:
       - name: 📥 Checkout

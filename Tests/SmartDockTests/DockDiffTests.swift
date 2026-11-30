@@ -160,4 +160,56 @@ struct DockDiffTests {
         #expect(Set(descriptions).count == DockProperty.allCases.count)
         #expect(!descriptions.contains { $0.isEmpty })
     }
+
+    // MARK: - Merging A Property List
+
+    /// Two configs differing in **every** property, which is what makes the two tests
+    /// below able to say anything: a field left equal cannot catch itself being skipped.
+    ///
+    /// `base` magnifies and `other` does not, on purpose — `differences(from:)` reports
+    /// `magnificationSize` only while magnification is on, so with it off in `base` the
+    /// one case that moves that property would be invisible to the assertion.
+    private static let base = DockConfiguration(
+        autohide: false, position: .bottom, iconSize: DockConfiguration.pixelsToScale(32),
+        magnification: true, magnificationSize: DockConfiguration.pixelsToScale(64),
+        minimizeEffect: .genie, animatesLaunch: true, showsRecents: true,
+        showsIndicators: true, minimizesToApplication: false,
+        menuBarAutoHide: .inFullScreen, doubleClickBehavior: .doNothing)
+
+    private static let other = DockConfiguration(
+        autohide: true, position: .left, iconSize: DockConfiguration.pixelsToScale(96),
+        magnification: false, magnificationSize: DockConfiguration.pixelsToScale(112),
+        minimizeEffect: .scale, animatesLaunch: false, showsRecents: false,
+        showsIndicators: false, minimizesToApplication: true,
+        menuBarAutoHide: .never, doubleClickBehavior: .fill)
+
+    /// `with(_:from:)` takes the property it was handed and **nothing else**.
+    ///
+    /// The exhaustive switch makes the compiler demand a line per property; it cannot
+    /// check that the line is the right one. Every case has the same shape, so
+    /// `case .showsRecents: result.with(showsIndicators: other.showsIndicators)`
+    /// compiles perfectly and silently imports the wrong setting. This is what the
+    /// compiler cannot reach.
+    @Test(arguments: DockProperty.allCases)
+    func mergingOnePropertyMovesOnlyThatProperty(_ property: DockProperty) {
+        let merged = Self.base.with([property], from: Self.other)
+
+        #expect(merged.differences(from: Self.base) == [property])
+    }
+
+    /// And the value each case takes comes from the matching field.
+    ///
+    /// The test above cannot see a swap between two properties of the same type —
+    /// `iconSize` reading `other.magnificationSize` still reports `iconSize` as the one
+    /// that moved. Merging the whole list has to land on `other` exactly, so any
+    /// cross-wiring of two fields shows up here.
+    @Test func mergingEveryPropertyReproducesTheOtherConfigExactly() {
+        #expect(Self.base.with(DockProperty.allCases, from: Self.other) == Self.other)
+    }
+
+    /// An empty list is the case the service hands over when a report turns out to carry
+    /// nothing — it must not quietly reset the profile to the live Dock.
+    @Test func mergingNothingChangesNothing() {
+        #expect(Self.base.with([], from: Self.other) == Self.base)
+    }
 }

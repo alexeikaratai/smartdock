@@ -279,6 +279,43 @@ public struct DockConfiguration: Equatable, Sendable {
         )
     }
 
+    /// `self` with each of `properties` taken from `other`, everything else untouched.
+    ///
+    /// The merge the sync-from-system path needs. Assigning the whole live config was
+    /// the corner the Principles left open: once macOS has refused something the Dock
+    /// carries the refusal, so an edit to one setting in System Settings arrived with
+    /// the refused value alongside it and `prefs[activeProfile] = config` wrote both.
+    /// Taking only what moved leaves the refusal where the apply path already leaves
+    /// it — in the profile, waiting for conditions that allow it.
+    ///
+    /// Exhaustive on purpose, and it is the second place that needed this shape: the
+    /// test mock had its own copy, deciding which properties a refusal takes back. Two
+    /// hand-written lists of the same twelve properties is the drift this codebase keeps
+    /// paying for, so there is one, and a property added without a line here does not
+    /// compile.
+    public func with(
+        _ properties: [DockProperty], from other: DockConfiguration
+    ) -> DockConfiguration {
+        properties.reduce(self) { result, property in
+            switch property {
+            case .position: result.with(position: other.position)
+            case .autohide: result.with(autohide: other.autohide)
+            case .iconSize: result.with(iconSize: other.iconSize)
+            case .magnification: result.with(magnification: other.magnification)
+            case .magnificationSize: result.with(magnificationSize: other.magnificationSize)
+            case .minimizeEffect: result.with(minimizeEffect: other.minimizeEffect)
+            case .animatesLaunch: result.with(animatesLaunch: other.animatesLaunch)
+            case .showsRecents: result.with(showsRecents: other.showsRecents)
+            case .showsIndicators: result.with(showsIndicators: other.showsIndicators)
+            case .minimizesToApplication:
+                result.with(minimizesToApplication: other.minimizesToApplication)
+            case .menuBarAutoHide: result.with(menuBarAutoHide: other.menuBarAutoHide)
+            case .doubleClickBehavior:
+                result.with(doubleClickBehavior: other.doubleClickBehavior)
+            }
+        }
+    }
+
     /// Convert pixel value (16–128) to scale (0.0–1.0).
     public static func pixelsToScale(_ pixels: Int) -> Double {
         let clamped = Double(Swift.max(16, Swift.min(128, pixels)))

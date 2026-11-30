@@ -7,6 +7,40 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Changed
+
+- The second CI toolchain now gates the merge, and is pinned to Xcode 27.2 — the build a
+  developer on this project actually compiles with. That entry exists to compile the Swift
+  6.4 output layout the release toolchain never produces, and it was allowed to fail quietly
+  for as long as the runner image behind it was a public preview. The image went generally
+  available on 15 October, so the exemption had outlived its reason, and an exempt toolchain
+  is worse than an absent one: it can sit broken for a week while every check still reads as
+  passing.
+
+### Fixed
+
+- Changing one Dock setting in System Settings no longer drags an unrelated refusal into
+  the profile. macOS will not hide the Dock while an app is full screen, and 3.0.3 made
+  SmartDock report that without altering the profile that asked for it — so the Dock sits
+  visible while the profile still says auto-hide, which is correct and reversible. But the
+  Dock was then *holding* the refusal, and the next real edit anywhere in Desktop & Dock
+  was imported as a whole picture of the Dock, that refusal included. Nudge the icon size
+  in that state and the auto-hide your profile was still asking for was silently thrown
+  away; plugging the monitor back in no longer brought it back, because the profile had
+  stopped asking. Only the settings that actually moved are imported now, and the log says
+  which. Everything else in the profile is left exactly as you set it.
+- The test guarding the 3.0.3 full-screen fix was passing without running the code it
+  guards. Removing the guard from the app left the whole 498-test suite green, while the
+  same test failed the moment it ran on its own — and the coverage report put zero hits on
+  the branch it exists to exercise. The chain it depends on starts with a hop between
+  threads of no fixed length, so under a full parallel run the other half of the fix always
+  got there first and quietly covered for the missing half. The test now arranges both
+  halves itself instead of racing them, and says so out loud when it cannot: an
+  inconclusive run fails rather than passes. Breaking either half of the fix now fails the
+  suite. The shipped behaviour was never affected — it was verified against a real monitor
+  before 3.0.3 went out — but from here a regression would be caught by CI rather than by a
+  person noticing their Dock.
+
 ## [3.0.3] — 2026-11-15
 
 ### Fixed

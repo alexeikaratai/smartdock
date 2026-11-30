@@ -6,7 +6,7 @@ import Foundation
 @MainActor
 public protocol DockControlling: AnyObject {
     /// Called when system dock settings change externally (e.g. via System Settings).
-    var onExternalConfigChanged: ((DockConfiguration) -> Void)? { get set }
+    var onExternalConfigChanged: ((DockConfiguration, [DockProperty]) -> Void)? { get set }
 
     /// Apply a full dock configuration. Diff-based — only changes properties that differ from system state.
     /// Uses AppleScript → System Events for immediate dock update.
@@ -55,7 +55,11 @@ public final class DockController: DockControlling {
     /// the observer rather than typed out three times.
     public static let doubleClickKey = "AppleActionOnDoubleClick"
 
-    public var onExternalConfigChanged: ((DockConfiguration) -> Void)?
+    /// The live config, and which properties moved to produce it. The list is not a
+    /// convenience for the log line it also feeds: the receiver writes a stored profile
+    /// with it, and handing over the config alone left it no way to tell a value the
+    /// person changed from one macOS had refused and was still carrying.
+    public var onExternalConfigChanged: ((DockConfiguration, [DockProperty]) -> Void)?
 
     /// Last config we applied via AppleScript — used to distinguish our own
     /// changes from external ones in KVO callbacks.
@@ -435,12 +439,10 @@ public final class DockController: DockControlling {
             // Which properties moved, not just that something did. This is the one path
             // that rewrites a stored profile wholesale, and it was the one path whose
             // log line could not be read back afterwards to find out what it put there.
-            let moved =
-                systemConfig.differences(from: lastApplied)
-                .map { systemConfig.describe($0) }
-                .joined(separator: " ")
-            Log.info("External dock preferences change detected: \(moved)")
-            self.onExternalConfigChanged?(systemConfig)
+            let moved = systemConfig.differences(from: lastApplied)
+            let described = moved.map { systemConfig.describe($0) }.joined(separator: " ")
+            Log.info("External dock preferences change detected: \(described)")
+            self.onExternalConfigChanged?(systemConfig, moved)
         }
         pendingExternalCheck = work
         DispatchQueue.main.asyncAfter(deadline: .now() + externalChangeDebounce, execute: work)

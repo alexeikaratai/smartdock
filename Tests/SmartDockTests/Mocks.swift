@@ -39,7 +39,7 @@ final class MockDisplayMonitor: DisplayMonitoring {
 
 @MainActor
 final class MockDockController: DockControlling {
-    var onExternalConfigChanged: ((DockConfiguration) -> Void)?
+    var onExternalConfigChanged: ((DockConfiguration, [DockProperty]) -> Void)?
 
     var applyCallCount = 0
     var lastAppliedConfig: DockConfiguration?
@@ -79,36 +79,10 @@ final class MockDockController: DockControlling {
         // the apply — without it, `handleApplyVerified` never runs and every service
         // test is blind to what happens after a refusal, which is how a real bug in
         // the auto-hide toggle stayed invisible to a green suite.
-        mockSystemConfig = Self.accepted(config, rejecting: rejected, keeping: mockSystemConfig)
+        mockSystemConfig = config.with(rejected, from: mockSystemConfig)
         onApplyVerified?(lastApplyOutcome!, mockSystemConfig)
 
         return true
-    }
-
-    /// `config` with every refused property taken back from `previous`. Exhaustive on
-    /// purpose: a new `DockProperty` must say how the Dock would refuse it.
-    private static func accepted(
-        _ config: DockConfiguration, rejecting rejected: [DockProperty],
-        keeping previous: DockConfiguration
-    ) -> DockConfiguration {
-        rejected.reduce(config) { result, property in
-            switch property {
-            case .position: result.with(position: previous.position)
-            case .autohide: result.with(autohide: previous.autohide)
-            case .iconSize: result.with(iconSize: previous.iconSize)
-            case .magnification: result.with(magnification: previous.magnification)
-            case .magnificationSize: result.with(magnificationSize: previous.magnificationSize)
-            case .minimizeEffect: result.with(minimizeEffect: previous.minimizeEffect)
-            case .animatesLaunch: result.with(animatesLaunch: previous.animatesLaunch)
-            case .showsRecents: result.with(showsRecents: previous.showsRecents)
-            case .showsIndicators: result.with(showsIndicators: previous.showsIndicators)
-            case .minimizesToApplication:
-                result.with(minimizesToApplication: previous.minimizesToApplication)
-            case .menuBarAutoHide: result.with(menuBarAutoHide: previous.menuBarAutoHide)
-            case .doubleClickBehavior:
-                result.with(doubleClickBehavior: previous.doubleClickBehavior)
-            }
-        }
     }
 
     func readSystemConfig() -> DockConfiguration {
@@ -124,8 +98,15 @@ final class MockDockController: DockControlling {
     }
 
     /// Simulates an external dock settings change (e.g. via System Settings).
+    ///
+    /// What moved is derived from the config the mock is holding, the way the real
+    /// controller derives it — from its own baseline, never from the caller. That is
+    /// what makes the refusal case reachable from a test: the baseline still carries
+    /// the value macOS declined, so it is not in the list and must not reach a profile.
     func simulateExternalDockChange(_ config: DockConfiguration) {
-        onExternalConfigChanged?(config)
+        let moved = config.differences(from: mockSystemConfig)
+        mockSystemConfig = config
+        onExternalConfigChanged?(config, moved)
     }
 }
 

@@ -105,8 +105,8 @@ public final class SmartDockService {
             self?.handleDisplayChange()
         }
 
-        self.dockController.onExternalConfigChanged = { [weak self] config in
-            self?.handleExternalDockChange(config)
+        self.dockController.onExternalConfigChanged = { [weak self] config, moved in
+            self?.handleExternalDockChange(config, moved: moved)
         }
 
         self.dockController.onApplyVerified = { [weak self] outcome, actual in
@@ -219,12 +219,26 @@ public final class SmartDockService {
     /// System dock settings changed externally (e.g. via System Settings).
     /// Update the profile in force to match — the Dock already holds the values,
     /// so nothing is applied back.
-    private func handleExternalDockChange(_ config: DockConfiguration) {
+    ///
+    /// **Only the properties that moved are taken, not the whole live config**, and that
+    /// is what closes the corner the Principles kept open. The apply path is careful to
+    /// report a refusal without storing it; this path then received the entire Dock on
+    /// the next genuine edit, refusal included, and `prefs[activeProfile] = config`
+    /// undid that care — a person who changed their icon size while an app was full
+    /// screen lost the auto-hide their profile was still asking for. Nothing failed and
+    /// nothing warned, which is why it was written down before it was fixed.
+    ///
+    /// `currentConfig` still takes the whole thing: it is what the Dock *holds*, and the
+    /// Principles ask for that to be reported as it is.
+    private func handleExternalDockChange(_ config: DockConfiguration, moved: [DockProperty]) {
         guard isEnabled, !isApplying else { return }
         guard prefs.syncFromSystemEnabled else { return }
 
-        prefs[activeProfile] = config
-        Log.info("External dock change detected — updated \(activeProfile.rawValue) profile")
+        prefs[activeProfile] = prefs[activeProfile].with(moved, from: config)
+        let described = moved.map(\.displayName).joined(separator: ", ")
+        Log.info(
+            "External dock change detected — updated \(activeProfile.rawValue) profile: \(described)"
+        )
 
         currentConfig = config
         notifyStateChanged()

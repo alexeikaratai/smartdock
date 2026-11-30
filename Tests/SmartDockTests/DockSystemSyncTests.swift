@@ -32,6 +32,39 @@ struct DockSystemSyncTests {
         try await waitForDebounce()
     }
 
+    /// Returns once the controller has *heard* about a write to the domain.
+    ///
+    /// This closes the one step in the chain that no wait can bound. `DockPrefsObserver`
+    /// receives KVO synchronously and then hops to the main queue before the controller
+    /// learns anything, so a test that writes a key and waits a window is racing a hop
+    /// of unknown length, not a debounce. A block enqueued here lands behind the hop's,
+    /// because immediately-ready main-queue blocks run in order — so when this returns,
+    /// `handleExternalChange` has run and its debounced check is on the clock.
+    ///
+    /// Measured, not reasoned about: across the full 498-test suite the
+    /// pending-verification guard in `handleExternalChange` took its early return
+    /// **zero** times while the work item itself ran 19, which is to say verification
+    /// won every race and the guard this suite exists to pin was never once executed.
+    /// `llvm-cov show` is what said so; the suite was green throughout, and green
+    /// running alone too, where the same guard is hit twice.
+    private func waitForNotificationHop() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.async { continuation.resume() }
+        }
+    }
+
+    /// Returns once a check scheduled one debounce window ago has run. Main-queue
+    /// timers fire in deadline order, so an item due at two windows is serviced after
+    /// one due at one — including when the thread was busy through both deadlines,
+    /// which a fixed `Task.sleep` cannot say.
+    private func waitPastDebounce() async {
+        await withCheckedContinuation { continuation in
+            DispatchQueue.main.asyncAfter(deadline: .now() + debounce * 2) {
+                continuation.resume()
+            }
+        }
+    }
+
     /// Collects configs reported as externally changed.
     private final class ChangeLog {
         private(set) var configs: [DockConfiguration] = []
@@ -64,7 +97,7 @@ struct DockSystemSyncTests {
             },
             verificationDelay: 0.01,
             externalChangeDebounce: debounce, runScript: { _ in true })
-        controller.onExternalConfigChanged = { log.record($0) }
+        controller.onExternalConfigChanged = { config, _ in log.record(config) }
         // `centre` is held by the closure, so the option observer still has a domain.
         return (store, global, controller, log)
     }
@@ -77,14 +110,18 @@ struct DockSystemSyncTests {
     /// and an inverted fixture cannot reach the interleaving at all. Here the order is
     /// the thing under test, not the speed, so it is spelled out rather than inherited.
     ///
-    /// What keeps the order honest under load is not a wide window but waiting on the
-    /// verification *event* in each test — see `aHalfAppliedDockIsNotReportedAsAnExternalEdit`
-    /// for the vacuous pass a fixed wait produced here, and how `llvm-cov` caught it
-    /// while the suite stayed green.
-    /// `settleWindows` is how many debounce windows verification waits — eight, so the
-    /// debounced check at one window is comfortably first. It does not need to be wider
-    /// than that: the tests wait on the verification *event*, so a busy queue delays
-    /// both in order rather than running the clock out on either.
+    /// `settleWindows` is how many debounce windows verification waits.
+    ///
+    /// **Waiting on the verification event is not what keeps this order honest, and an
+    /// earlier version of this comment said it was.** The claim was that a busy queue
+    /// delays both timers in order, so the check at one window is always first. It does
+    /// not, because the chain starts with a hop of unbounded length — KVO lands in
+    /// `DockPrefsObserver` and goes to the main queue before the controller schedules
+    /// anything — and under the full suite verification won that race every single time:
+    /// `llvm-cov` put **zero** hits on the guard the order exists to exercise. The test
+    /// below clears the hop explicitly now, and asserts it got the order it needed
+    /// instead of assuming it. Eight windows is then margin over a bounded wait rather
+    /// than a guess about scheduling.
     private func makeSettlingSubject(settleWindows: Double = 8) -> (
         store: InMemoryDefaults, controller: DockController, log: ChangeLog
     ) {
@@ -94,8 +131,35 @@ struct DockSystemSyncTests {
             openDomain: { _ in store },
             verificationDelay: debounce * settleWindows, externalChangeDebounce: debounce,
             runScript: { _ in true })
-        controller.onExternalConfigChanged = { log.record($0) }
+        controller.onExternalConfigChanged = { config, _ in log.record(config) }
         return (store, controller, log)
+    }
+
+    /// The same refusal, arranged so the debounced check is already on the clock when
+    /// the apply arms verification — the interleaving the guard under test exists for.
+    ///
+    /// **The write comes before the apply, and that is the point.** Both deadlines are
+    /// then set microseconds apart from this one function, so which fires first is a
+    /// comparison of two numbers rather than a race against the main queue. With the
+    /// apply first — the order a Dock actually does this in — the unbounded KVO hop
+    /// sits *between* the two deadlines, and verification does not merely usually win,
+    /// it won 19 times out of 19 across the full suite with `llvm-cov` reporting zero
+    /// hits on the guard. Measured again at a 2s verification delay: the hop alone ate
+    /// most of a 3.8s test. What the guard reads is identical either way — a domain
+    /// holding the refusal, a baseline holding what was asked for.
+    private func refuseAutohideWithTheCheckAlreadyArmed(
+        _ controller: DockController, into store: InMemoryDefaults
+    ) async {
+        store.set(false, forKey: "autohide")
+        controller.startObservingSystemChanges()
+
+        // The position lands, and the observer is given its hop to hear about it.
+        store.set("left", forKey: "orientation")
+        await waitForNotificationHop()
+
+        // Only now the apply whose `autohide` the Dock refuses. `apply` leaves a check
+        // that is already armed alone — it touches `pendingVerification` only.
+        controller.apply(DockConfiguration(autohide: true, position: .left))
     }
 
     /// Applies a config the Dock takes only half of — the position lands, auto-hide
@@ -122,20 +186,24 @@ struct DockSystemSyncTests {
     /// back. Verification reports a refusal without storing it; this path must not
     /// run before it.
     @Test func aHalfAppliedDockIsNotReportedAsAnExternalEdit() async throws {
-        let (store, controller, log) = makeSettlingSubject()
+        // Verification 40 windows out against a check at one, both armed together by
+        // the fixture below, so the order is caused rather than raced.
+        let (store, controller, log) = makeSettlingSubject(settleWindows: 40)
 
-        applyAndRefuseAutohide(controller, into: store)
-        // Wait for the *event*, not the clock. A fixed window was here first and made
-        // the test vacuous under a full parallel suite: the wait ran out before the
-        // busy main queue reached the debounced check, the test returned, the
-        // controller went away, and the check then fired into a `nil` self — nothing
-        // reported, nothing proven. `llvm-cov` is how that was caught, not the suite,
-        // which was green either way: the guard's early return showed **zero** hits
-        // across the whole run and two when this suite ran alone. Waiting on
-        // verification keeps the controller alive, and the debounced check is due far
-        // earlier, so it is guaranteed to have run by the time this returns.
-        try await waitUntil { controller.lastApplyOutcome != nil }
+        await refuseAutohideWithTheCheckAlreadyArmed(controller, into: store)
 
+        // Due one window after the controller's check, so that check has run.
+        await waitPastDebounce()
+
+        // The precondition, asserted rather than assumed. Waiting on the verification
+        // event was here before and proved nothing: verification kept winning the race,
+        // the refused property stopped being a difference before the check ever read it,
+        // and the guard below went unexecuted for two releases under a green suite. If
+        // that happens again this test says so instead of passing.
+        #expect(
+            controller.lastApplyOutcome == nil,
+            "Inconclusive, not passing: verification landed before the debounced check, so the pending-verification guard was never under test"
+        )
         #expect(log.configs.isEmpty, "A refusal is reported by verification, never stored")
     }
 
@@ -197,7 +265,7 @@ struct DockSystemSyncTests {
         var controller: DockController? = DockController(
             openDomain: { _ in store }, verificationDelay: 0.01,
             externalChangeDebounce: debounce, runScript: { _ in true })
-        controller?.onExternalConfigChanged = { log.record($0) }
+        controller?.onExternalConfigChanged = { config, _ in log.record(config) }
         controller?.startObservingSystemChanges()
 
         store.set(true, forKey: "autohide")

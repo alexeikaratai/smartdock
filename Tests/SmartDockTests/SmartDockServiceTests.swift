@@ -666,6 +666,38 @@ struct SmartDockServiceTests {
             "External change should be ignored when sync is disabled")
     }
 
+    /// The corner the Principles named, wrote down, and left open for two releases.
+    ///
+    /// `handleApplyVerified` is careful never to store a value macOS refused — and the
+    /// live Dock then goes on carrying it. The next genuine edit in System Settings is
+    /// reported with the whole config, refusal included, so writing that config
+    /// wholesale put back exactly what the apply path had just declined to put back. A
+    /// person who nudged their icon size while an app was full screen lost the auto-hide
+    /// their profile was still asking for, and no test could see it: both halves were
+    /// behaving as written.
+    @Test func aRefusedValueDoesNotRideAlongWithASystemSettingsEdit() {
+        let f = Fixture(externalCount: 0)
+        f.prefs.builtinConfig = DockConfiguration(autohide: true, position: .bottom)
+        f.dock.mockRejectedProperties = [.autohide]
+        f.service.start()
+
+        // Where the apply leaves things: the profile still asks for auto-hide, the Dock
+        // holds the refusal. This is the state the fix has to survive, so it is checked
+        // rather than assumed — without it the test could pass on a Dock that accepted.
+        #expect(f.prefs.builtinConfig.autohide, "A refusal is reported, never stored")
+        #expect(!f.dock.mockSystemConfig.autohide, "The Dock is holding the refusal")
+
+        // Now the person really does change something — the icon size — and the whole
+        // live Dock is reported, refused `autohide` and all.
+        let bigger = DockConfiguration.pixelsToScale(96)
+        f.dock.simulateExternalDockChange(f.dock.mockSystemConfig.with(iconSize: bigger))
+
+        expectClose(f.prefs.builtinConfig.iconSize, bigger)
+        #expect(
+            f.prefs.builtinConfig.autohide,
+            "Only what moved is taken: the refusal must not ride along")
+    }
+
     @Test func externalDockChangeNotifiesDelegate() {
         let f = Fixture(externalCount: 0)
         f.service.start()
