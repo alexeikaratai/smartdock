@@ -7,6 +7,8 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+## [3.0.4] — 2026-12-15
+
 ### Changed
 
 - The second CI toolchain now gates the merge, and is pinned to Xcode 27.2 — the build a
