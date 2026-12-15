@@ -151,7 +151,11 @@ default slipped past the old one and was caught by the new),
 `theOtherTabsAreNotClipped` (a tab with no scroll view outgrowing the window),
 `themenuIsBuiltInThisOrder` (the menu's whole running order, separators included),
 `thesegmentsAreTheTabs` (the tab control against `Tab.allCases` **and** against the words),
-`appintents-check`, `sdef-check`, `entitlements-check`, `version-check`.
+`appintents-check`, `sdef-check`, `entitlements-check`, `version-check`,
+`docs-check` (every make target is named in `make help` **and** in **Build & Run**
+below — `deps`, `dmg` and `notarize` had drifted out of both, so a whole
+distribution path read as though it did not exist; `help` is exempt, being the
+list).
 
 **A list repeated in two places will drift.** `toggleAutohide` rebuilt the config field by
 field and silently reset every setting it had not heard of; a `zip` against a literal list
@@ -196,14 +200,18 @@ open, no test could see it, and both halves were behaving exactly as written.
 
 ```bash
 make build / test / app / run / clean          # swift build -c release · swift test · bundle (ad-hoc signed) · open · clean
+make icon                                      # regenerate AppIcon.icns (a prerequisite of app)
 make format / lint / coverage                  # swift-format apply · check (CI gates) · llvm-cov table
 make appintents / appintents-check             # generate Metadata.appintents · verify every intent reached it
 make entitlements-check / sdef-check           # bundle carries the entitlements file · .sdef classes exist (both in app)
+make docs-check                                # every make target is named in make help and here
 make bump V=1.2.3 / version-check / release    # version everywhere (+ redraws the screenshot) · verify refs · build + zip + gh release
 make shot                                      # redraw assets/settings.png at the current version
 make changelog-check / release-notes           # this version's notes exist · print them (the release body)
+make sign / dmg / notarize                     # Developer ID path — inert while TEAM_ID/SIGN_ID are placeholders
 make install / fix                             # copy to /Applications · xattr -cr + codesign
 make doctor / outdated / actions-check / logs  # env check · toolchain versions · Actions vs latest · live log
+make deps                                      # SPM dependencies — there are none, and this says so
 swift test --filter startBeginsMonitoring      # one test
 ```
 
@@ -253,7 +261,8 @@ looks at what was published rather than at the repository talking to itself.
 ## CI/CD
 
 **`ci.yml`** (push to `main`/`dev`, PRs to `main`): concurrency per branch, SPM cache,
-then `version-check` → `lint` → `coverage` → `swift build -c release` → `make app` +
+then `version-check` → `docs-check` → `lint` → `coverage` →
+`swift build -c release` → `make app` +
 `codesign --verify --strict` — run over a **matrix of two toolchains**: `macos-26` with
 Xcode 26.6 and `xcode-27` with Xcode 27.2 — **both of them gating the merge**, the second
 there to compile the Swift 6.4 output layout the release toolchain never produces. One `toolchain` field per entry drives both the

@@ -78,6 +78,12 @@ jobs:
       - name: 🔢 Check version consistency
         run: make version-check
 
+      # Beside version-check because it is the same kind of check: it reads only
+      # the repository, costs no compile, and guards an agreement between two
+      # hand-written lists. Three targets had drifted out of both of them.
+      - name: 📚 Check every make target is documented
+        run: make docs-check
+
       # Runs before the build so a formatting-only PR fails in seconds
       # rather than after a full compile.
       - name: 🎨 Check formatting

@@ -1,4 +1,4 @@
-.PHONY: help build test clean icon app run sign notarize fix install release bump shot version-check changelog-check release-notes deps outdated doctor actions-check logs format lint coverage appintents appintents-check entitlements-check sdef-check
+.PHONY: help build test clean icon app run sign dmg notarize fix install release bump shot version-check changelog-check docs-check release-notes deps outdated doctor actions-check logs format lint coverage appintents appintents-check entitlements-check sdef-check
 
 .DEFAULT_GOAL := help
 
@@ -474,6 +474,39 @@ changelog-check:
 	fi
 	@echo "✅ CHANGELOG section [$(VERSION)] has notes"
 
+# `make help` and the Build & Run block in CLAUDE.md are both lists of every target,
+# written by hand, and a list repeated in two places will drift: `deps`, `dmg` and
+# `notarize` sat in the Makefile and in neither index, so a whole distribution path
+# read as though it did not exist. This pins both indexes to the Makefile itself.
+# `help` is exempt from its own list, being the list; nothing else is.
+docs-check:
+	@echo "🔎 Make targets against their two indexes:"
+	@targets=$$(grep -oE '^[a-z][a-z0-9-]*:' Makefile | tr -d ':' | sort -u); \
+	helped=$$(awk '/^help:/ { f = 1; next } f && /^$$/ { exit } f' Makefile \
+		| grep -oE 'make [a-z][a-z0-9-]*' | sed 's/^make //' | sort -u); \
+	listed=$$(awk '/^## Build & Run/ { f = 1; next } \
+		f && /^```/ { if (g) exit; g = 1; next } g' CLAUDE.md \
+		| grep '^make ' | sed 's/#.*//'); \
+	fail=0; \
+	for t in $$targets; do \
+		if [ "$$t" = help ]; then continue; fi; \
+		miss=""; \
+		echo "$$helped" | grep -qxF "$$t" || miss="make help"; \
+		if ! echo "$$listed" | grep -qE "(^|[^a-z-])$$t([^a-z-]|$$)"; then \
+			miss="$${miss:+$$miss and }CLAUDE.md"; \
+		fi; \
+		if [ -n "$$miss" ]; then \
+			printf "  ❌ %-20s absent from %s\n" "$$t" "$$miss"; \
+			fail=1; \
+		fi; \
+	done; \
+	if [ $$fail -eq 1 ]; then \
+		echo "❌ A target no document names is a target nobody runs — add it to"; \
+		echo "   \`make help\` and to the Build & Run block in CLAUDE.md."; \
+		exit 1; \
+	fi; \
+	echo "  ✅ all $$(echo $$targets | wc -w | tr -d ' ') targets appear in make help and CLAUDE.md"
+
 # The body of this version's CHANGELOG section — what a release is published with.
 # `release-notes` prints it; `changelog-check` asks whether it is empty. One awk, so
 # the notes that are checked are the notes that ship.
@@ -535,6 +568,7 @@ help:
 	@echo "    make build         Build release binary"
 	@echo "    make test          Run unit tests"
 	@echo "    make app           Build .app bundle (ad-hoc signed)"
+	@echo "    make icon          Regenerate AppIcon.icns (part of make app)"
 	@echo "    make run           Build + open the app"
 	@echo "    make clean         Remove all build artifacts"
 	@echo ""
@@ -542,6 +576,7 @@ help:
 	@echo "    make format        Reformat Swift sources in place (swift-format)"
 	@echo "    make lint          Check formatting without writing — CI gates on this"
 	@echo "    make coverage      Run tests and print a per-file coverage table"
+	@echo "    make docs-check    Verify every make target is named in help and CLAUDE.md"
 	@echo ""
 	@echo "  Shortcuts & Spotlight:"
 	@echo "    make appintents       Generate App Intents metadata (part of make app)"

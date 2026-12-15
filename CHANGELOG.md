@@ -17,6 +17,13 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
   is worse than an absent one: it can sit broken for a week while every check still reads as
   passing.
 
+- Every `make` target now has to appear in `make help` and in the command list in
+  `CLAUDE.md`, and CI fails if one does not. Three of them — `deps`, `dmg` and
+  `notarize` — were in neither, which meant the whole signed-DMG-and-notarise path
+  looked, to anyone reading the documentation, like something the project did not have.
+  `dmg` was also missing from `.PHONY` while `notarize`, which depends on it, was listed.
+  Nothing about the app changes; the next target added simply cannot go unmentioned.
+
 ### Fixed
 
 - Changing one Dock setting in System Settings no longer drags an unrelated refusal into
